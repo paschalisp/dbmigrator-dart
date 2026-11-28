@@ -63,6 +63,7 @@ class MigrationOptions {
     this.allowPrereleases = true,
     this.executionScope = ExecutionScope.singleTransaction,
     this.placeholders = const {},
+    this.autoCreateVersionTable = true,
     String? lockKey,
   }) : lockKey = lockKey ?? 'migration:${schema.isNotEmpty ? '$schema.$versionTable' : versionTable}',
        assert(retries >= 1, 'retries must be at least 1'),
@@ -107,6 +108,18 @@ class MigrationOptions {
 
   /// The name of the table used to store version information.
   final String versionTable;
+
+  /// Whether to provision the version (history) table when it doesn't exist yet.
+  ///
+  /// The provisioning belongs in `acquireLock()`, which only the mutating
+  /// operations (`migrate()`, `baseline()`, `repair()`) call — so the read-only
+  /// `plan()` and `validate()` stay free of side effects and remain usable with
+  /// a database role that has no CREATE privilege.
+  ///
+  /// When `false`, a missing version table is left alone and the resulting error
+  /// surfaces, so that a misconfigured deployment is reported instead of being
+  /// silently treated as "no version recorded".
+  final bool autoCreateVersionTable;
 
   /// Whether to calculate and verify checksums for migration files.
   final bool checksums;
@@ -237,6 +250,7 @@ class MigrationOptions {
     bool? allowPrereleases,
     ExecutionScope? executionScope,
     Map<String, String>? placeholders,
+    bool? autoCreateVersionTable,
     String? lockKey,
   }) {
     return MigrationOptions(
@@ -258,6 +272,7 @@ class MigrationOptions {
       allowPrereleases: allowPrereleases ?? this.allowPrereleases,
       executionScope: executionScope ?? this.executionScope,
       placeholders: placeholders ?? this.placeholders,
+      autoCreateVersionTable: autoCreateVersionTable ?? this.autoCreateVersionTable,
       lockKey: lockKey ?? this.lockKey,
     );
   }

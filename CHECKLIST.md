@@ -272,3 +272,4 @@ derived package's own integration test suite. Each package should check every bo
       `onMissingHistory`, `baselineVersion`, `missingDownPolicy`, `validateOnMigrate`,
       `allowPrereleases`, `executionScope`, `placeholders`)
 - ⬜ File contents pass through the driver with the configured `encoding` (non-UTF-8 columns/clients)
+

@@ -70,8 +70,7 @@ Future<dynamic> execute(Object cmd, {dynamic ctx});
    core does not catch your rollback failures. It is called once per run under
    `ExecutionScope.singleTransaction`, or once per version (plus once for an
    automatic baseline row) under `ExecutionScope.perVersion`.
-4. **`queryHistory()` returns oldest-first and never throws for a missing
-   table.** Return `[]` when the version table does not exist or has no rows.
+4. **`queryHistory()` returns oldest-first and `[]` for an empty ledger.**
    Newest-first ordering corrupts `validate()`, `repair()` and crash-resume.
 5. **`queryVersion()` returns the newest row only** — the current database
    version. Return `null` (or a record of empty strings) when nothing is
@@ -88,13 +87,20 @@ Future<dynamic> execute(Object cmd, {dynamic ctx});
 8. **Let errors propagate from `execute`.** The core wraps it in retry logic and
    rolls back on throw. Catching and swallowing an error records a migration as
    applied when it was not.
+9. **Provision the version table in `acquireLock()`, not in `queryVersion()`.**
+   Only the mutating operations lock, so this keeps `plan()` and `validate()`
+   genuinely read-only. Gate it on `migrationOptions.autoCreateVersionTable`.
+   Likewise, make `acquireLock()` a **single** non-blocking try-lock that throws
+   a retryable error — the core already supplies the retry cadence and the
+   timeout, and a poll loop abandoned by `Future.timeout()` can acquire the lock
+   after `releaseLock()` has run, leaking it for the life of the session.
 
 ## Optional overrides
 
 | Override | Default | Implement when |
 | --- | --- | --- |
 | `isRetryable(Object error)` | `false` | Always, in practice. Return `true` only for transient errors: connection loss, lock wait timeout, deadlock, serialization failure. Returning `true` for a syntax error retries a doomed statement `retries` times. |
-| `acquireLock()` / `releaseLock()` | no-op | Any deployment with more than one process. Use a database advisory lock or a lock row keyed on `migrationOptions.lockKey`. `releaseLock()` runs in a `finally` block and its errors are swallowed, so make it safe to call after a failed acquire. |
+| `acquireLock()` / `releaseLock()` | no-op | Any deployment with more than one process. Use a single non-blocking try-lock keyed on `migrationOptions.lockKey`, throwing a retryable error when it is held; provision the version table afterwards when `autoCreateVersionTable` is `true`. `releaseLock()` runs in a `finally` block and its errors are swallowed, so make it safe to call after a failed acquire. |
 | `isDatabaseEmpty()` | `null` | You want `MissingHistoryPolicy.baseline` to distinguish a fresh database from an existing one. Count user objects and **exclude the version table itself**. `null` is treated as empty, with a warning. |
 | `updateHistoryChecksum(String version, String checksum)` | `false` | You want `repair()` to fix older history rows in place. Without it, `repair()` can only append a corrected row for the **current** version. |
 | `beforeMigrate`, `afterMigrate`, `beforeEachFile`, `afterEachFile` | no-op | You need telemetry, custom guards or notifications. |
@@ -200,9 +206,10 @@ Do not consider the implementation done until you have exercised it, in order:
 6. Assert `queryHistory()` returns `[]` — not a throw — when the version table
    is dropped.
 
-`CHECKLIST.md` at the package root is the behavior-level checklist: every row is
-traced to a core test group, and it marks which checks belong to implementor
-packages. Use it as the acceptance list for a new database backend.
+`CHECKLIST.md` at the core package root is the behavior-level checklist: every
+row is traced to a core test group, and its *Checks for implementor packages*
+section is the acceptance list for a new database backend. Each backend tracks
+its own progress against that list in a `CHECKLIST.md` of its own.
 
 ## Further reading
 

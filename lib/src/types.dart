@@ -47,8 +47,8 @@ typedef MigrationResult = ({
 /// A single record of the migration history ledger, as stored in the database's
 /// version (history) table.
 ///
-/// Rows are returned oldest-first. Implementations of `queryHistory()` must
-/// return an empty list when the history table doesn't exist or has no records.
+/// Rows are returned oldest-first. `queryHistory()` must return an empty list
+/// when the history table doesn't exist or has no records.
 ///
 /// [version] is required; [checksum] and [comment] default to empty strings.
 /// The audit fields [appliedAt], [direction] and [duration] are optional —

@@ -68,7 +68,7 @@ semantics, and say so in a comment.
    exempt, because long DDL is legitimate. Do not raise `timeout` to accommodate
    a slow migration file; it will not help.
 6. **`retries` must be at least 1** (constructor assert). Retries only happen for
-   errors where the implementation's `isRetryable` returns `true`.
+   errors where `isRetryable` returns `true`.
 7. **Use `copyWith` for per-environment variants** rather than rebuilding the
    whole object. Note it cannot reset a nullable option: `copyWith()` with no
    argument keeps the existing `baselineVersion`, so you cannot clear it back to
@@ -108,7 +108,7 @@ MigrationOptions(
 )
 ```
 
-This requires the implementation to override `isDatabaseEmpty()`: empty
+This requires an `isDatabaseEmpty()` override: empty
 databases run from scratch, non-empty ones get a baseline row and migrate up
 from there. Without the override the state is unknown, treated as empty, with a
 warning. To adopt one specific database rather than change the policy, call

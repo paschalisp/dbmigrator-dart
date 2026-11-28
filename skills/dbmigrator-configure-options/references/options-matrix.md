@@ -25,6 +25,7 @@ MigrationOptions({
   bool allowPrereleases = true,
   ExecutionScope executionScope = ExecutionScope.singleTransaction,
   Map<String, String> placeholders = const {},
+  bool autoCreateVersionTable = true,
   String? lockKey,
 })
 ```
@@ -93,17 +94,17 @@ enum ExecutionScope { singleTransaction, perVersion }
 | `retries` | `int` | `3` | Attempts per retried operation. Only errors for which the implementation's `isRetryable` returns `true` are retried. Must be `>= 1`. |
 | `retryDelay` | `Duration` | `5 seconds` | Delay between retry attempts. |
 | `timeout` | `Duration` | `15 seconds` | Enforced **by the core** on database metadata operations only: `acquireLock`, `releaseLock`, `queryVersion`, `queryHistory`, `isDatabaseEmpty`, `saveVersion`, `updateHistoryChecksum`. Exceeding it throws `MigrationTimeoutError`. Migration file execution is exempt. |
-| `lockKey` | `String?` | derived from `schema` and `versionTable` | The key the implementation's `acquireLock()` / `releaseLock()` should use, so that two migrators on different schemas or version tables do not share a lock. |
+| `lockKey` | `String?` | derived from `schema` and `versionTable` | The key `acquireLock()` / `releaseLock()` should use, so that two migrators on different schemas or version tables do not share a lock. |
 
-## Used by implementations only
+## No effect in the core
 
-These have no effect in the core; they exist so concrete backends read
-configuration from one object.
+The core never acts on these; the backend reads them.
 
 | Option | Type | Default | Semantics |
 | --- | --- | --- | --- |
 | `schema` | `String` | `''` | Database schema name. Also feeds the default `lockKey`. |
 | `versionTable` | `String` | `'_version'` | Name of the history/version table. Also feeds the default `lockKey`. |
+| `autoCreateVersionTable` | `bool` | `true` | Whether to provision the version table when it is missing. Provisioning belongs in `acquireLock()` — which only the mutating operations call — so read-only `plan()` and `validate()` stay free of side effects and work with a role that has no CREATE privilege. When `false`, a missing version table must surface as an error rather than being read as "no version recorded". |
 
 ## `copyWith`
 

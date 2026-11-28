@@ -189,9 +189,10 @@ The `MigrationOptions` class accepts the following parameters:
 | `placeholders`      | `Map<String, String>` | `{}`                             | Values substituted into `${key}` tokens in file contents just before execution; unknown placeholders are left untouched. Checksums are always calculated on the original files. |
 | `filesPattern`      | `RegExp?`             | `null`                           | Custom regex for matching migration files. Must contain a `(?<version>[^_]+)` named group in file-based mode.                            |
 | `encoding`          | `Encoding`            | `utf8`                           | The encoding used to read migration files.                                                                                               |
-| `schema`            | `String`              | `''`                             | Database schema name, for use by concrete implementations.                                                                               |
-| `versionTable`      | `String`              | `'_version'`                     | Name of the version-tracking table, for use by concrete implementations.                                                                 |
-| `retries`           | `int`                 | `3`                              | Number of retry attempts, for use by concrete implementations.                                                                           |
+| `schema`            | `String`              | `''`                             | Database schema name.                                                                                                                     |
+| `versionTable`      | `String`              | `'_version'`                     | Name of the version-tracking table.                                                                                                       |
+| `autoCreateVersionTable` | `bool`         | `true`                           | Whether to provision the version table when it is missing. |
+| `retries`           | `int`                 | `3`                              | Number of retry attempts for failed statement executions and migration operations.                                                        |
 | `retryDelay`        | `Duration`            | `5 seconds`                      | Duration to delay before retrying to execute a statement or migration operation.                                                         |
 | `timeout`           | `Duration`            | `15 seconds`                     | Maximum duration for database metadata operations (locking, querying/saving versions and history), enforced by the core via `MigrationTimeoutError`. Migration file execution is exempt. |
 | `lockKey`           | `String?`             | `null`                           | The key used by the `acquireLock()` and `releaseLock()`. Will be auto-generated to `migration:<schema>.<versionTable>` if not provided.  |
@@ -396,9 +397,9 @@ void main() async {
 
 Please file feature requests and bugs at the [issue tracker][tracker].
 
-[CHECKLIST.md](CHECKLIST.md) is the behavior-level test checklist: what the core suite covers (every row traced to a
-test group) and which integration checks belong to the implementor packages (`dbmigrator_psql`, `dbmigrator_mysql`,
-`dbmigrator_mssql`, `dbmigrator_doris`). Update it whenever behavior or options change.
+[CHECKLIST.md](CHECKLIST.md) is the behavior-level test checklist: what the core suite covers
+(every row traced to a test group) and which integration checks belong to the implementor packages.
+Update it whenever behavior or options change.
 
 ### License
 

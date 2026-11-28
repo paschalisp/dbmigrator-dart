@@ -97,8 +97,8 @@ class _ExecutionPlan {
 /// **Important:** Lock/unlock, version queries, and migration execution
 /// must all run on the **same database connection** (session). Using a
 /// connection pool may cause advisory locks or session state to be lost
-/// between calls. Implementors should ensure a dedicated connection is
-/// used for the entire migration lifecycle.
+/// between calls. Use a dedicated connection for the entire migration
+/// lifecycle.
 ///
 /// **Example:**
 /// ```dart
@@ -174,8 +174,8 @@ mixin Migratable {
   // region Overridable methods
   /// Whether the given error is transient and the migration should be retried.
   ///
-  /// Implementors should return `true` for recoverable errors such as
-  /// connection failures, lock timeouts, and deadlocks.
+  /// Return `true` for recoverable errors such as connection failures, lock
+  /// timeouts, and deadlocks.
   ///
   /// Defaults to `false` (no retry).
   bool isRetryable(Object error) => false;
@@ -190,7 +190,7 @@ mixin Migratable {
 
   /// Queries and returns the full migration history ledger, oldest-first.
   ///
-  /// Implementations must return every row of the configured
+  /// Return every row of the configured
   /// [MigrationOptions.versionTable], and an **empty list** when the table
   /// doesn't exist or has no records. The framework uses the ledger for
   /// [validate] (checksum drift, deleted migrations), [repair] and
@@ -227,8 +227,8 @@ mixin Migratable {
   /// - `true` (empty database): all migrations run from scratch.
   /// - `null` (default, unknown): treated as empty, with a warning.
   ///
-  /// Implementations for concrete databases should detect existing user tables
-  /// (excluding the version table itself), e.g. via `information_schema`.
+  /// Detect existing user tables (excluding the version table itself),
+  /// e.g. via `information_schema`.
   Future<bool?> isDatabaseEmpty() async => null;
 
   /// Commits the new database migration version to the migration history table.
@@ -243,8 +243,7 @@ mixin Migratable {
   /// - [ctx] - The transaction context in which to execute the version update in the migration history table.
   /// - [comment] - An optional comment to store with the history record.
   ///
-  /// **Implementation Notes:**
-  /// Implementors should:
+  /// **Notes:**
   /// - Insert or update the version record in the configured [MigrationOptions.versionTable]
   /// - Store the current migration version and checksum (if checksums are enabled)
   /// - Use the provided transaction context to ensure atomic execution
@@ -279,13 +278,11 @@ mixin Migratable {
   /// appending a corrected row for the current version only, and reports other
   /// mismatches as remaining issues.
   ///
-  /// Implementors should update **all** rows of [version] (or the latest row of
-  /// that version), consistent with their ledger semantics.
+  /// Update **all** rows of [version] (or the latest row of that version),
+  /// consistent with your ledger semantics.
   Future<bool> updateHistoryChecksum(String version, String checksum) async => false;
 
   /// Executes a command or statement within a transaction context.
-  ///
-  /// Implementors should execute the provided statement against the database.
   ///
   /// **Parameters:**
   /// - [cmd] - The SQL command string to execute

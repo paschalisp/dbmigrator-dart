@@ -56,6 +56,8 @@
 
 **Other changes:**
 
+- New `MigrationOptions.autoCreateVersionTable` (default `true`): whether to provision the version table when it is
+  missing. When `false`, a missing version table surfaces as an error instead of reading as "no version recorded".
 - `saveVersion()` may now be called with a baseline record (`comment: 'baseline'`), a repair record
   (`comment: 'repair'`) or, under `ExecutionScope.perVersion`, one record per applied version.
 - Expanded test suite (164 tests) covering all policies, validation, baseline/repair, planning, callbacks,

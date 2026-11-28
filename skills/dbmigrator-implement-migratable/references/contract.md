@@ -17,6 +17,12 @@ The **current** database version: the newest row of the version table.
 
 - Return `null`, or a record with an empty `version`, when nothing is recorded.
   Both mean "no version" and trigger `MigrationOptions.onMissingHistory`.
+- Must not create anything. It is called by the read-only `plan()` and
+  `validate()` as well as by the mutating operations, so provisioning belongs in
+  `acquireLock()`. When the table is missing, return empty if
+  `MigrationOptions.autoCreateVersionTable` is `true` (a mutating caller will
+  have created it already, so this only happens on read-only paths) and let the
+  error propagate when it is `false`.
 - Return the stored checksum in `checksum` (empty string when checksums are
   disabled). When the current version equals the target, the core compares this
   value against the checksum calculated from disk and throws
@@ -28,7 +34,10 @@ The **current** database version: the newest row of the version table.
 
 The **full** ledger, oldest-first.
 
-- Return `[]` — never throw — when the version table does not exist or is empty.
+- Return `[]` when the version table has no records, and when it does not exist
+  while `MigrationOptions.autoCreateVersionTable` is `true` (only reachable from
+  the read-only paths, which never provision). Let a missing table propagate when
+  the flag is `false`.
 - `MigrationHistoryRecord` requires only `version`; `checksum` and `comment`
   default to `''`. `appliedAt`, `direction` and `duration` are optional: leave
   them `null` when your table does not store them. The core does not functionally
@@ -115,6 +124,25 @@ under `retry` + `timeout`. `releaseLock()` is called in a `finally` block and an
 error it throws is swallowed, so it must be safe to call even when `acquireLock()`
 failed. Throwing from `acquireLock()` when the lock is held is the correct way to
 refuse a concurrent migration.
+
+**Use a single non-blocking try-lock attempt, not a poll loop.** The core already
+provides the cadence — `_retry(() => _withTimeout(acquireLock, ...))` — so a loop
+with its own deadline duplicates it and produces two different outcomes for the
+same contention: your own timeout error (which `isRetryable` may accept,
+multiplying the wait by `retries`) or the core's `MigrationTimeoutError` (which it
+does not). Worse, `Future.timeout()` **abandons** rather than cancels: a loop
+parked in a delay keeps running after the core has given up, and can acquire the
+lock *after* `releaseLock()` already ran in the `finally` block — leaking it for
+the life of the session. Throw a retryable error from a single failed attempt and
+let the core wait.
+
+**Provision the version table here, after the lock is held**, when
+`MigrationOptions.autoCreateVersionTable` is `true`. `acquireLock()` is the right
+place because only the mutating operations call it — `migrate()`, `baseline()`
+and `repair()` all lock before their first `queryVersion()` — while the read-only
+`plan()` and `validate()` never do. Holding the lock first also serializes the
+DDL across processes. When the flag is `false`, do not create anything and let
+the missing table surface as an error.
 
 ### `Future<bool?> isDatabaseEmpty()` → `null`
 
