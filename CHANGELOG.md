@@ -1,3 +1,68 @@
+## 0.4.0
+
+> ⚠️ **BREAKING: safe-by-default policies and a new required contract method.**
+>
+> 1. Classes using the `Migratable` mixin **must now implement `queryHistory()`**, returning the full
+>    migration history ledger oldest-first (an empty list when the version table is missing or empty).
+> 2. `MigrationOptions` defaults now refuse unsafe operations:
+>    - `allowDowngrades: false` — downgrade attempts throw `MigrationPolicyError`
+>    - `onMissingHistory: MissingHistoryPolicy.fail` — databases with no recorded version are refused
+>    - `missingDownPolicy: MissingDownPolicy.fail` — incomplete downgrade paths are refused
+>    - `validateOnMigrate: true` — the history ledger is validated before every migration
+> 3. The `MigrationResult` record gained a `warnings` field.
+> 4. Database metadata operations (locking, version/history queries and saves) are now subject to the `timeout`
+>    option, enforced by the core (`MigrationTimeoutError`); previously timeout handling was left to implementations.
+> 5. Mutating operations (`migrate()`, `baseline()`, `repair()`) are serialized per instance: a concurrent call on
+>    the same instance now throws `MigrationBusyError`.
+>
+> **To restore the pre-0.4 behavior**, construct your options with:
+> `MigrationOptions(..., allowDowngrades: true, onMissingHistory: MissingHistoryPolicy.fromScratch,
+> missingDownPolicy: MissingDownPolicy.ignore, validateOnMigrate: false)`.
+
+**New safety policies** (`MigrationOptions`):
+
+- `allowDowngrades` — whether downgrades may run at all.
+- `onMissingHistory` (`fail` / `fromScratch` / `baseline`) — what to do when no version is recorded. `baseline`
+  adopts existing non-empty databases: it records a baseline row for `baselineVersion` (default: the oldest
+  version on disk) without executing its files, then migrates up. Relies on the new optional `isDatabaseEmpty()`
+  override (unknown state is treated as empty, with a warning).
+- `missingDownPolicy` (`fail` / `warn` / `ignore`) — versions on the downgrade path with `up` but no `down`
+  files are now refused by default.
+- `allowPrereleases` — optionally refuse pre-release target versions (e.g. `2.0.0-rc1`).
+- `validateOnMigrate` — run the new `validate()` before executing.
+
+**New APIs** on `Migratable`:
+
+- `plan()` — dry run: the exact files, direction, target, automatic baseline and missing-down versions a
+  `migrate()` call would produce, without locking or executing anything.
+- `validate()` — read-only integrity check of the history ledger against the files on disk: checksum drift
+  (`checksumMismatch`), deleted migrations (`missingMigration`), invalid versions (`invalidVersion`),
+  empty ledger (`emptyHistory`, warning) and uncovered older versions (`outOfOrder`, warning).
+- `baseline({version, latest, force})` — record a version without executing files (existing-database adoption).
+- `repair()` — realign stored checksums with the files on disk: in place for any row via the optional
+  `updateHistoryChecksum()` override, otherwise by appending a corrected row for the current version; unfixable
+  issues are reported for implementation-specific handling.
+- Lifecycle callbacks: `beforeMigrate`, `afterMigrate`, `beforeEachFile`, `afterEachFile`, and `onMigrateFailed`
+  (notified with the error and plan when `migrate()` fails; callback errors are suppressed) — all no-op by default.
+- `ExecutionScope.perVersion` — one transaction and history row per version, so crashed runs on databases
+  without transactional DDL (MySQL, MSSQL) resume from the last fully applied version. Ignored (with a
+  warning) when an external `ctx` is passed to `migrate()`.
+- `placeholders` option — `${key}` tokens in migration file contents are substituted just before execution;
+  unknown placeholders are left untouched and checksums are always calculated on the original files.
+
+**New error types:** `MigrationPolicyError` (carries the violated `MigrationPolicyKind`),
+`MigrationValidationError` (carries the blocking issues), `MigrationTimeoutError` (metadata operation exceeded
+`MigrationOptions.timeout`) and `MigrationBusyError` (concurrent mutating call on the same instance).
+
+**Other changes:**
+
+- `saveVersion()` may now be called with a baseline record (`comment: 'baseline'`), a repair record
+  (`comment: 'repair'`) or, under `ExecutionScope.perVersion`, one record per applied version.
+- Expanded test suite (164 tests) covering all policies, validation, baseline/repair, planning, callbacks,
+  timeouts, the concurrency guard, retries, locking lifecycle, placeholders, checksum normalization,
+  encoding and per-version execution. `CHECKLIST.md` (repository root) tracks every promised behavior,
+  its coverage, and the integration checks that belong to the derived packages.
+
 ## 0.2.0
 
 > ⚠️ **BREAKING:** The checksum algorithm changed: a version's checksum is now calculated from the names and contents of **all** of

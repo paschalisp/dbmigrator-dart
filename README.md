@@ -4,8 +4,9 @@ A database-agnostic database migration framework for building file-based migrati
 [![package publisher](https://img.shields.io/pub/publisher/dbmigrator.svg)](https://pub.dev/packages/dbmigrator/publisher)
 
 This package provides the **core database migration orchestration logic** — current/target version resolution,
-migration files, ordering, validating file checksums, upgrade/downgrade detection, and retry logic — leaving only
-the database-specific command execution to derived packages or implementations.
+migration file discovery, ordering, checksum validation, upgrade/downgrade detection, safety policies, dry-run
+planning, history validation, baselining, repair and retry logic — leaving only the database-specific command
+execution to derived packages or implementations.
 
 > **This package is not intended to be used directly unless the migration logic requires high-level of customization.**
 > 
@@ -13,6 +14,12 @@ the database-specific command execution to derived packages or implementations.
 > - [dbmigrator_psql](https://pub.dev/packages/dbmigrator_psql) - Migrations for PostgreSQL databases.
 > - [dbmigrator_mysql](https://pub.dev/packages/dbmigrator_mysql) - Migrations for MySQL databases.
 > - [dbmigrator_mssql](https://pub.dev/packages/dbmigrator_mssql) - Migrations for Microsoft SQL Server databases.
+> - [dbmigrator_doris](https://pub.dev/packages/dbmigrator_doris) - Migrations for Apache Doris databases.
+
+> **Status:** production-ready in intent and behavior — safe-by-default policies, pre-migration validation, locking,
+> retries and a fully covered behavior-level test checklist (see [CHECKLIST.md](CHECKLIST.md)) — but while the package
+> is on 0.x, **its interface is still stabilizing**. Pin your dependency version and read the
+> [CHANGELOG](CHANGELOG.md) before upgrading.
 
 ## Out-of-the-box features
 
@@ -29,14 +36,32 @@ The `Migratable` mixin and `MigrationOptions` class orchestrate all database-ind
   `1.2.0_b_crm_tables.up.sql`), in both file-based and directory-based structures
   (however, single migration files are the recommended).
 - **SHA-256 checksum verification** — optional integrity checks to detect migration files modified after applying the migration.
+- **Safety policies (safe by default since 0.4.0)** — explicit control over downgrades, databases with no recorded
+  version (including baseline adoption of existing databases), incomplete downgrade paths, and pre-release targets.
+- **Dry-run planning** — `plan()` returns exactly what `migrate()` would execute, without touching the database.
+- **Integrity validation** — `validate()` checks the full history ledger against the files on disk (checksum drift,
+  deleted migrations, invalid versions), optionally before every migration (`validateOnMigrate`).
+- **Baseline & repair** — `baseline()` adopts existing databases by recording a starting version without executing
+  files; `repair()` realigns stored checksums (in place via the optional `updateHistoryChecksum()` override, or by
+  appending a corrected row for the current version).
+- **Resumable execution** — `ExecutionScope.perVersion` records each version in its own transaction, so crashed runs
+  on databases without transactional DDL (MySQL, MSSQL) resume instead of re-executing.
+- **Placeholders** — `${key}` tokens in file contents are substituted just before execution (`placeholders` option);
+  checksums are always calculated on the original files.
+- **Timeout enforcement** — `timeout` is enforced by the core for database metadata operations (locking, querying
+  and saving versions/history), throwing `MigrationTimeoutError`; migration file execution is exempt.
+- **In-process concurrency guard** — concurrent `migrate()`/`baseline()`/`repair()` calls on the same instance are
+  refused with `MigrationBusyError` (cross-process protection remains the job of migration locks).
+- **Lifecycle callbacks** — `beforeMigrate`, `afterMigrate`, `beforeEachFile`, `afterEachFile` hooks, plus
+  `onMigrateFailed` for alerting/telemetry on failures.
 - **Custom file patterns** — configurable regex for non-standard file naming conventions.
 - **Migration locks** — acquire and release migration locks to ensure no other migration can be performed at the same time
   (essential in clustered environments).
 - **Transaction-safe execution** — provides the foundation to execute all migration files under a single transaction context.
-- **Retry logic** — configurable retry attempts and timeouts for failed migration operations.
-- **Custom file patterns** — allows custom regex patterns to match migration file names.
-- **Structured result reporting** — every `migrate()` call returns a detailed `MigrationResult` record.
-- **Standardized error types** — `MigrationError`, `MigrationInvalidVersionError`, and `MigrationChecksumMismatchError`.
+- **Retry logic** — configurable retry attempts and delays for failed migration operations.
+- **Structured result reporting** — every `migrate()` call returns a detailed `MigrationResult` record, including warnings.
+- **Standardized error types** — `MigrationError`, `MigrationInvalidVersionError`, `MigrationChecksumMismatchError`,
+  `MigrationPolicyError`, `MigrationValidationError`, `MigrationTimeoutError`, and `MigrationBusyError`.
 
 ## Migration directory organization 
 
@@ -98,8 +123,9 @@ migrations/ (or a custom directory name)
 | Condition                        | Action                                                                          |
 |----------------------------------|---------------------------------------------------------------------------------|
 | Current version < target version | **Upgrade** — executes migration files from current → target.                   |
-| Current version > target version | **Downgrade** — executes migration files from current → target (reverse order). |
+| Current version > target version | **Downgrade** — executes migration files from current → target (reverse order), if `allowDowngrades` is enabled. |
 | Current version = target version | **No-op** — verifies checksums (if enabled) and returns.                        |
+| No current version recorded      | Applies the `onMissingHistory` policy: fail (default), run from scratch, or baseline-then-migrate. |
 
 ### How versioning works
 
@@ -112,7 +138,8 @@ migrations/ (or a custom directory name)
   `target < version <= current`.
 - The version **recorded** is always the target version, which is guaranteed to exist on disk.
 - Files within a version run in natural order (`2_x` before `10_x`, `a_` before `b_`); in directory-based mode downgrades run a version's files in reverse.
-- An `up` file doesn't need a matching `down` file; missing ones are simply not run.
+- An `up` file doesn't need a matching `down` file. Missing `down` files only matter on a downgrade path, where the
+  `missingDownPolicy` option applies (refused by default, since 0.4.0).
 - Empty or whitespace-only files are skipped.
 - Failed files are retried (only when `isRetryable` returns `true`) up to `retries` times.
 - If `ctx` is passed to `migrate()`, it is used for all executions instead of opening a new transaction.
@@ -129,19 +156,99 @@ A mismatch raises `MigrationChecksumMismatchError`.
 
 The `MigrationOptions` class accepts the following parameters:
 
-| Parameter        | Type       | Default        | Description                                                                                                                             |
-|------------------|------------|----------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| `path`           | `String`   | **(required)** | Path to the migrations directory.                                                                                                       |
-| `directoryBased` | `bool`     | `false`        | Use version-named directories instead of version-prefixed files.                                                                        |
-| `checksums`      | `bool`     | `true`         | Enable SHA-256 checksum calculation and verification.                                                                                   |
-| `filesPattern`   | `RegExp?`  | `null`         | Custom regex for matching migration files. Must contain a `(?<version>[^_]+)` named group in file-based mode.                           |
-| `encoding`       | `Encoding` | `utf8`         | The encoding used to read migration files.                                                                                              |
-| `schema`         | `String`   | `''`           | Database schema name, for use by concrete implementations.                                                                              |
-| `versionTable`   | `String`   | `'_version'`   | Name of the version-tracking table, for use by concrete implementations.                                                                |
-| `retries`        | `int`      | `3`            | Number of retry attempts, for use by concrete implementations.                                                                          |
-| `retryDelay`     | `Duration` | `5 seconds`    | Duration to delay before retrying to execute a statement or migration operation.                                                        |
-| `timeout`        | `Duration` | `15 seconds`   | Maximum duration for executing single statements, such as such as querying/saving versions and lock/unlocking.                          |
-| `lockKey`        | `String?`  | `null`         | The key used by the `acquireLock()` and `releaseLock()`. Will be auto-generated to `migration:<schema>.<versionTable>` if not provided. |
+| Parameter           | Type                  | Default                          | Description                                                                                                                             |
+|---------------------|-----------------------|----------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
+| `path`              | `String`              | **(required)**                   | Path to the migrations directory.                                                                                                        |
+| `directoryBased`    | `bool`                | `false`                          | Use version-named directories instead of version-prefixed files.                                                                         |
+| `checksums`         | `bool`                | `true`                           | Enable SHA-256 checksum calculation and verification.                                                                                    |
+| `allowDowngrades`   | `bool`                | `false`                          | Whether downgrade migrations may run. When `false`, a downgrade attempt throws `MigrationPolicyError` before anything is executed.       |
+| `onMissingHistory`  | `MissingHistoryPolicy`| `fail`                           | What to do when no version is recorded: `fail`, `fromScratch` (run everything), or `baseline` (adopt existing databases, see below).     |
+| `baselineVersion`   | `String?`             | `null` (oldest version on disk)  | The version recorded when `onMissingHistory: baseline` applies to a non-empty database.                                                  |
+| `missingDownPolicy` | `MissingDownPolicy`   | `fail`                           | What to do when a version on the downgrade path has `up` but no `down` files: `fail`, `warn`, or `ignore`.                                |
+| `validateOnMigrate` | `bool`                | `true`                           | Run `validate()` before executing; error-severity issues abort the migration with `MigrationValidationError`.                            |
+| `allowPrereleases`  | `bool`                | `true`                           | Whether pre-release versions (e.g. `2.0.0-rc1`) are valid migration targets.                                                             |
+| `executionScope`    | `ExecutionScope`      | `singleTransaction`              | `singleTransaction` (all files in one transaction) or `perVersion` (one transaction and history row per version; resumable on non-transactional DDL). |
+| `placeholders`      | `Map<String, String>` | `{}`                             | Values substituted into `${key}` tokens in file contents just before execution; unknown placeholders are left untouched. Checksums are always calculated on the original files. |
+| `filesPattern`      | `RegExp?`             | `null`                           | Custom regex for matching migration files. Must contain a `(?<version>[^_]+)` named group in file-based mode.                            |
+| `encoding`          | `Encoding`            | `utf8`                           | The encoding used to read migration files.                                                                                               |
+| `schema`            | `String`              | `''`                             | Database schema name, for use by concrete implementations.                                                                               |
+| `versionTable`      | `String`              | `'_version'`                     | Name of the version-tracking table, for use by concrete implementations.                                                                 |
+| `retries`           | `int`                 | `3`                              | Number of retry attempts, for use by concrete implementations.                                                                           |
+| `retryDelay`        | `Duration`            | `5 seconds`                      | Duration to delay before retrying to execute a statement or migration operation.                                                         |
+| `timeout`           | `Duration`            | `15 seconds`                     | Maximum duration for database metadata operations (locking, querying/saving versions and history), enforced by the core via `MigrationTimeoutError`. Migration file execution is exempt. |
+| `lockKey`           | `String?`             | `null`                           | The key used by the `acquireLock()` and `releaseLock()`. Will be auto-generated to `migration:<schema>.<versionTable>` if not provided.  |
+
+## Safety policies
+
+Since 0.4.0 the defaults are **safe by default** — see the [CHANGELOG](CHANGELOG.md) for migration notes.
+
+- **Downgrades** (`allowDowngrades`, default `false`): production pipelines rarely intend to roll a schema back;
+  a downgrade attempt is refused with `MigrationPolicyError` before locking anything. Enable explicitly in
+  development tooling.
+- **Databases with no recorded version** (`onMissingHistory`, default `fail`): a missing/empty history table means the
+  framework cannot know the database state. `fail` refuses; `fromScratch` runs every migration (fresh databases);
+  `baseline` consults the optional `isDatabaseEmpty()` override — empty databases run from scratch, non-empty databases
+  get a baseline row for `baselineVersion` (default: the oldest version on disk) and migrate from there.
+- **Incomplete downgrade paths** (`missingDownPolicy`, default `fail`): if a version on the downgrade path has `up` but
+  no `down` files, the downgrade cannot fully revert the schema. `fail` refuses, `warn` downgrades but reports the
+  versions in the result's `warnings`, `ignore` restores the pre-0.4 silent behavior.
+- **Pre-release targets** (`allowPrereleases`, default `true`): set to `false` to refuse migrating *to* a pre-release
+  version such as `2.0.0-rc1` (crossing one on the way to a stable target remains fine).
+- **Pre-migration validation** (`validateOnMigrate`, default `true`): runs `validate()` under the lock before executing;
+  any error-severity issue aborts the migration.
+
+## Planning, validation, baseline and repair
+
+```dart
+// Dry run: exactly what migrate() would execute, without touching the database
+final plan = await db.plan(latest: true);
+print('${plan.direction.name}: ${plan.fromVersion} ➡ ${plan.toVersion}');
+print(plan.files.names());          // files in execution order
+print(plan.missingDownVersions);    // incomplete downgrade path, if any
+print(plan.baselineVersion);        // automatic baseline, if applicable
+
+// Read-only integrity check of the history ledger vs the files on disk
+final issues = await db.validate();
+for (final issue in issues) {
+  print('${issue.severity.name}: [${issue.code.name}] ${issue.message}');
+}
+
+// Adopt an existing database: record a version without executing its files
+await db.baseline(version: '1.0.0');
+
+// Realign the stored checksum of the current version after intentional file edits
+final report = await db.repair();
+print(report.message); // remaining issues need implementation-specific handling
+```
+
+`validate()` reports: invalid versions (`invalidVersion`), checksum drift between the ledger and the files on disk
+(`checksumMismatch`), history rows whose files were deleted (`missingMigration`), an empty ledger despite a recorded
+version (`emptyHistory`, warning) and disk versions older than the current one that no ledger row covers
+(`outOfOrder`, warning). Errors abort `migrate()` when `validateOnMigrate` is enabled; warnings are collected in
+`MigrationResult.warnings`.
+
+`repair()` fixes checksum mismatches **in place** for any history row when the optional `updateHistoryChecksum()`
+override is implemented. Without it, it falls back to appending a corrected row — which is only safe for the
+**current** version — and returns mismatches of older rows in `report.remaining` for implementation-specific
+handling.
+
+## Execution scopes and callbacks
+
+- `ExecutionScope.singleTransaction` (default): all files plus the history record run in one transaction — atomic on
+  databases with transactional DDL (PostgreSQL).
+- `ExecutionScope.perVersion`: each version runs in its own transaction and records itself immediately, so a crashed
+  run resumes from the last fully applied version. Recommended for MySQL/MSSQL, where DDL cannot roll back. Ignored
+  (with a warning) when an external `ctx` is passed to `migrate()`.
+
+Lifecycle hooks can be overridden on the mixin: `beforeMigrate(plan)`, `afterMigrate(result)`,
+`beforeEachFile(file, ctx)`, `afterEachFile(file, ctx)` — useful for notifications, custom guards, or telemetry —
+plus `onMigrateFailed(error, plan)`, called whenever `migrate()` fails (`plan` is `null` for failures before
+planning; errors thrown by the callback itself are suppressed).
+
+Mutating operations (`migrate()`, `baseline()`, `repair()`) are serialized per instance: a concurrent call on the
+same instance throws `MigrationBusyError`. Database metadata operations (locking, version/history queries and saves)
+are additionally subject to the core-enforced `timeout` option (`MigrationTimeoutError`); migration file execution
+is exempt, since long DDL is legitimate.
 
 
 ## Usage (for implementation packages)
@@ -149,16 +256,24 @@ The `MigrationOptions` class accepts the following parameters:
 ### 1. Implement the `Migratable` mixin
 
 Apply the `Migratable` mixin to your database class and implement the required members:
-- [migrationOptions] – Configuration for migration behavior
+- [migrationOptions] – Configuration for migration behavior and safety policies
 - [queryVersion] – Retrieve the current database version and checksum
+- [queryHistory] – Retrieve the full migration history ledger, oldest-first (empty list when the table is missing or
+  empty). `MigrationHistoryRecord` requires only `version`; `checksum`/`comment` default to empty strings and the
+  audit fields (`appliedAt`, `direction`, `duration`) are optional — omit the ones your table doesn't store.
+  Instances compare by value.
 - [saveVersion] – Store the new version status to the database's history table
 - [transaction] – Execute operations within a database transaction
 - [execute] – Execute a command or statement against the database
 
-Optionally, and highly recommended for databases supporting transactions, also override:
-- [isRetryable] – Determine if an error should trigger a retry
-- [acquireLock] – Acquire a migration lock for clustered environments
-- [releaseLock] – Release the migration lock
+Optionally, also override:
+- [isDatabaseEmpty] – Report whether the database has no user objects (enables `MissingHistoryPolicy.baseline`
+  to distinguish fresh from existing databases; treated as "unknown"/empty when not implemented)
+- [updateHistoryChecksum] – Update a history row's checksum in place (enables `repair()` to fix older rows too)
+- [isRetryable] – Determine if an error should trigger a retry (highly recommended for databases supporting transactions)
+- [acquireLock] / [releaseLock] – Migration locks for clustered environments (highly recommended)
+- [beforeMigrate] / [afterMigrate] / [beforeEachFile] / [afterEachFile] – Lifecycle callbacks
+- [onMigrateFailed] – Notified with the error (and plan, when available) when `migrate()` fails
 
 Example:
 
@@ -212,6 +327,24 @@ class MyDatabase with Migratable {
   }
 
   @override
+  Future<List<MigrationHistoryRecord>> queryHistory() async {
+    // Query the full history ledger, oldest-first ([] when missing or empty)
+    final sql = 'SELECT version, checksum, comment, applied_at, direction, duration_ms FROM _version ORDER BY id ASC';
+    final result = await _conn.execute(sql);
+
+    return [
+      for (final row in result.map((r) => r.toColumnMap()))
+        MigrationHistoryRecord(
+          version: row['version'] as String? ?? '',
+          checksum: row['checksum'] as String? ?? '',
+          comment: row['comment'] as String? ?? '',
+          // Audit fields — omit the ones your table doesn't store:
+          // appliedAt: ..., direction: ..., duration: ...
+        ),
+    ];
+  }
+
+  @override
   Future<void> saveVersion({required MigrationResult result, ctx, String? comment}) async {
     // Store the new version to the migrations history
     final sql = 'INSERT INTO _version (version, checksum, comment) VALUES (?, ?, ?)';
@@ -225,11 +358,17 @@ class MyDatabase with Migratable {
 void main() async {
   final db = MyDatabase();
 
+  // Optionally inspect what would run first (dry run)
+  final plan = await db.plan(version: '2.0.0');
+  print('Pending: ${plan.files.names().join(', ')}');
+
   // Migrate to a target version
   // - current version is queried automatically (if not explicitly provided)
   // - direction is detected automatically
+  // - policies, validation and locks are applied before anything executes
   final result = await db.migrate(version: '2.0.0');
   print(result.message); // "Migrated from 1.0.0 ➡ 2.0.0 in 3 seconds."
+  print(result.warnings); // non-fatal notes, if any
 }
 ```
 
@@ -238,6 +377,10 @@ void main() async {
 ### Contributing
 
 Please file feature requests and bugs at the [issue tracker][tracker].
+
+[CHECKLIST.md](CHECKLIST.md) is the behavior-level test checklist: what the core suite covers (every row traced to a
+test group) and which integration checks belong to the implementor packages (`dbmigrator_psql`, `dbmigrator_mysql`,
+`dbmigrator_mssql`, `dbmigrator_doris`). Update it whenever behavior or options change.
 
 ### License
 

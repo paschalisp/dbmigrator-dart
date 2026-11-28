@@ -1,6 +1,6 @@
 name: dbmigrator
 description: A database-agnostic database migration framework for building file-based migration tools and solutions in Dart.
-version: 0.2.0
+version: 0.4.0
 repository: https://github.com/paschalisp/dbmigrator-dart
 homepage: https://github.com/paschalisp/dbmigrator-dart
 topics:
@@ -15,7 +15,7 @@ environment:
 
 dependencies:
   pub_semver: ^2.2.1
-  crypto: ^3.0.7
+  crypto: ^3.0.8
   path: ^1.9.1
 
 dev_dependencies:
