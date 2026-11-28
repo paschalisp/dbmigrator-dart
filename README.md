@@ -39,45 +39,47 @@ dart run skills@ get        # add --agent <name> when your agent is not auto-det
 
 ## Out-of-the-box features
 
-The `Migratable` mixin and `MigrationOptions` class orchestrate all database-independent migration logic:
+The `Migratable` mixin and `MigrationOptions` class orchestrate all database-independent migration logic.
 
-- **Semantic version resolution** — migration versions are parsed, compared, and ordered using [pub_semver](https://pub.dev/packages/pub_semver),
-  including full support for pre-release tags (e.g., `2.0.0-rc1`).
-- **Automatic direction detection** — determines whether to upgrade or downgrade based on the current vs. target version.
-- **Migration file discovery** — scans a migrations directory and resolves which files need to run, in the correct order.
-- **Two migration file structure modes:**
-  - **File-based** — `.[up|down].sql` files named with their version (e.g., `1.0.0.up.sql`, `1.2.0_add_users.up.sql`).
-  - **Directory-based** — version-named subdirectories containing any number of `.[up|down].sql` files.
-- Multiple files with the same version prefix are supported and executed in alphabetical order (e.g., `1.2.0_a_core_tables.up.sql`,
-  `1.2.0_b_crm_tables.up.sql`), in both file-based and directory-based structures
-  (however, single migration files are the recommended).
-- **SHA-256 checksum verification** — optional integrity checks to detect migration files modified after applying the migration.
-- **Safety policies (safe by default since 0.4.0)** — explicit control over downgrades, databases with no recorded
-  version (including baseline adoption of existing databases), incomplete downgrade paths, and pre-release targets.
-- **Dry-run planning** — `plan()` returns exactly what `migrate()` would execute, without touching the database.
-- **Integrity validation** — `validate()` checks the full history ledger against the files on disk (checksum drift,
-  deleted migrations, invalid versions), optionally before every migration (`validateOnMigrate`).
-- **Baseline & repair** — `baseline()` adopts existing databases by recording a starting version without executing
-  files; `repair()` realigns stored checksums (in place via the optional `updateHistoryChecksum()` override, or by
-  appending a corrected row for the current version).
-- **Resumable execution** — `ExecutionScope.perVersion` records each version in its own transaction, so crashed runs
-  on databases without transactional DDL (MySQL, MSSQL) resume instead of re-executing.
-- **Placeholders** — `${key}` tokens in file contents are substituted just before execution (`placeholders` option);
-  checksums are always calculated on the original files.
-- **Timeout enforcement** — `timeout` is enforced by the core for database metadata operations (locking, querying
-  and saving versions/history), throwing `MigrationTimeoutError`; migration file execution is exempt.
-- **In-process concurrency guard** — concurrent `migrate()`/`baseline()`/`repair()` calls on the same instance are
-  refused with `MigrationBusyError` (cross-process protection remains the job of migration locks).
-- **Lifecycle callbacks** — `beforeMigrate`, `afterMigrate`, `beforeEachFile`, `afterEachFile` hooks, plus
-  `onMigrateFailed` for alerting/telemetry on failures.
-- **Custom file patterns** — configurable regex for non-standard file naming conventions.
-- **Migration locks** — acquire and release migration locks to ensure no other migration can be performed at the same time
-  (essential in clustered environments).
-- **Transaction-safe execution** — provides the foundation to execute all migration files under a single transaction context.
-- **Retry logic** — configurable retry attempts and delays for failed migration operations.
-- **Structured result reporting** — every `migrate()` call returns a detailed `MigrationResult` record, including warnings.
-- **Standardized error types** — `MigrationError`, `MigrationInvalidVersionError`, `MigrationChecksumMismatchError`,
-  `MigrationPolicyError`, `MigrationValidationError`, `MigrationTimeoutError`, and `MigrationBusyError`.
+#### Core migration logic
+
+| Feature | What it does |
+| --- | --- |
+| Semantic version resolution | Versions are parsed, compared, and ordered using [pub_semver](https://pub.dev/packages/pub_semver), with full pre-release support (e.g., `2.0.0-rc1`). |
+| Automatic direction detection | Determines whether to upgrade or downgrade based on the current vs. target version. |
+| Migration file discovery | Scans a migrations directory and resolves which files need to run, in the correct order. |
+| Two file organization modes | File-based or directory-based layouts; multiple files per version run in alphabetical order. See [Migration directory organization](#migration-directory-organization). |
+| Custom file patterns | Configurable regex for non-standard file naming conventions. |
+
+#### Safety & integrity
+
+| Feature | What it does |
+| --- | --- |
+| Safety policies (safe by default since 0.4.0) | Explicit control over downgrades, databases with no recorded version (including baseline adoption), incomplete downgrade paths, and pre-release targets. |
+| SHA-256 checksum verification | Optional integrity checks detect migration files modified after applying the migration. |
+| Dry-run planning | `plan()` returns exactly what `migrate()` would execute, without touching the database. |
+| Integrity validation | `validate()` checks the history ledger against the files on disk (checksum drift, deleted migrations, invalid versions), optionally before every migration (`validateOnMigrate`). |
+| Baseline & repair | `baseline()` adopts existing databases by recording a starting version without executing files; `repair()` realigns stored checksums, in place or by appending a corrected row. |
+| Migration locks | Acquire and release locks so no other migration can run at the same time (essential in clustered environments). |
+
+#### Execution & resilience
+
+| Feature | What it does |
+| --- | --- |
+| Resumable execution | `ExecutionScope.perVersion` records each version in its own transaction, so crashed runs on databases without transactional DDL (MySQL, MSSQL) resume instead of re-executing. |
+| Transaction-safe execution | Provides the foundation to execute all migration files under a single transaction context. |
+| Retry logic | Configurable retry attempts and delays for failed migration operations. |
+| Timeout enforcement | `timeout` is enforced for database metadata operations (locking, querying and saving versions/history), throwing `MigrationTimeoutError`; migration file execution is exempt. |
+| In-process concurrency guard | Concurrent `migrate()`/`baseline()`/`repair()` calls on the same instance are refused with `MigrationBusyError` (cross-process protection is the job of migration locks). |
+| Placeholders | `${key}` tokens in file contents are substituted just before execution (`placeholders` option); checksums are always calculated on the original files. |
+
+#### Observability & extensibility
+
+| Feature | What it does |
+| --- | --- |
+| Lifecycle callbacks | `beforeMigrate`, `afterMigrate`, `beforeEachFile`, `afterEachFile` hooks, plus `onMigrateFailed` for alerting/telemetry on failures. |
+| Structured result reporting | Every `migrate()` call returns a detailed `MigrationResult` record, including warnings. |
+| Standardized error types | `MigrationError`, `MigrationInvalidVersionError`, `MigrationChecksumMismatchError`, `MigrationPolicyError`, `MigrationValidationError`, `MigrationTimeoutError`, and `MigrationBusyError`. |
 
 ## Migration directory organization 
 
