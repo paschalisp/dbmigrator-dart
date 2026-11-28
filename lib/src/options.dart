@@ -184,7 +184,8 @@ class MigrationOptions {
 
   /// The key used by [acquireLock] / [releaseLock] to prevent concurrent migration execution in clustered environments.
   ///
-  /// Defaults to `'migration_<schema>.<versionTable>'`.
+  /// Defaults to `'migration:<schema>.<versionTable>'` when [schema] is
+  /// non-empty, and to `'migration:<versionTable>'` otherwise.
   final String lockKey;
   // endregion
 

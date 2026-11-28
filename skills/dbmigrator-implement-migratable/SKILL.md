@@ -1,0 +1,210 @@
+---
+name: dbmigrator-implement-migratable
+description: >-
+  Use when implementing the `Migratable` mixin from `package:dbmigrator` to add
+  file-based SQL migrations to a Dart database class, driver wrapper or
+  database-specific package. Covers the required contract members, the optional
+  overrides, transaction and `ctx` semantics, the history-ledger ordering rules
+  and the invariants the core relies on. Do not use for configuring options
+  (see `dbmigrator-configure-options`) or for interpreting thrown errors
+  (see `dbmigrator-diagnose-errors`).
+---
+
+# Implementing the `Migratable` mixin
+
+`package:dbmigrator` supplies all database-independent migration logic: version
+resolution, file discovery and ordering, checksums, safety policies, planning,
+validation, baselining, repair, locking, retries and timeouts. You supply only
+the database-specific primitives.
+
+## Stale knowledge warning
+
+If your recalled knowledge of `dbmigrator` predates **0.4.0**, it is wrong in
+ways that break compilation and safety:
+
+- `queryHistory()` is **required**. A mixin implementation without it does not
+  compile.
+- The defaults flipped to safe-by-default: `allowDowngrades: false`,
+  `onMissingHistory: MissingHistoryPolicy.fail`,
+  `missingDownPolicy: MissingDownPolicy.fail`, `validateOnMigrate: true`.
+  Code you remember as "just works" now throws `MigrationPolicyError`.
+- `MigrationResult` gained a `warnings` field.
+- `timeout` is enforced **by the core** for metadata operations. Do not add your
+  own timeout wrapper around them.
+- Mutating operations are serialized per instance; a concurrent call throws
+  `MigrationBusyError`.
+
+Always re-read the resolved package source before asserting behavior: the Dart
+MCP server's `read_package_uris` tool reads
+`package:dbmigrator/src/migratable.dart` directly.
+
+## Required members
+
+Implement all six. Exact signatures:
+
+```dart
+MigrationOptions get migrationOptions;
+
+Future<({String version, String checksum})?> queryVersion();
+
+Future<List<MigrationHistoryRecord>> queryHistory();
+
+Future<void> saveVersion({required MigrationResult result, dynamic ctx, String? comment});
+
+Future<void> transaction(Future<void> Function(dynamic ctx) fn);
+
+Future<dynamic> execute(Object cmd, {dynamic ctx});
+```
+
+## Invariants that break silently if you get them wrong
+
+1. **`execute` receives file *contents*, not a path.** The core reads the file,
+   skips it when it is empty or whitespace-only, substitutes `${key}`
+   placeholders, and then calls `execute(content, ctx: ctx)` with the whole file
+   as one `String`. Splitting into statements is your job if your driver needs it.
+2. **Honor `ctx`.** When `ctx` is non-null you must run on that transaction
+   context, not open a new one. Ignoring `ctx` breaks atomicity and produces
+   partially applied migrations that still get recorded as successful.
+3. **`transaction(fn)` owns begin/commit/rollback.** Call `fn` with your context
+   object, await it, commit on success, roll back on error, and rethrow. The
+   core does not catch your rollback failures. It is called once per run under
+   `ExecutionScope.singleTransaction`, or once per version (plus once for an
+   automatic baseline row) under `ExecutionScope.perVersion`.
+4. **`queryHistory()` returns oldest-first and never throws for a missing
+   table.** Return `[]` when the version table does not exist or has no rows.
+   Newest-first ordering corrupts `validate()`, `repair()` and crash-resume.
+5. **`queryVersion()` returns the newest row only** — the current database
+   version. Return `null` (or a record of empty strings) when nothing is
+   recorded; both are treated as "no version".
+6. **`saveVersion()` is called inside the transaction, just before commit.**
+   Append a row; do not upsert a single-row table, because `perVersion`,
+   `baseline()` and `repair()` all append additional rows. `result.direction` is
+   `MigrationDirection.none` and `result.files` is empty for baseline and repair
+   records — distinguish them by `comment` (`'baseline'` / `'repair'`).
+7. **One connection for the whole lifecycle.** Lock acquisition, version and
+   history queries, file execution and the save must all run on the same
+   database session. A connection pool silently loses advisory locks and session
+   state between calls. Hold a dedicated connection for the migration.
+8. **Let errors propagate from `execute`.** The core wraps it in retry logic and
+   rolls back on throw. Catching and swallowing an error records a migration as
+   applied when it was not.
+
+## Optional overrides
+
+| Override | Default | Implement when |
+| --- | --- | --- |
+| `isRetryable(Object error)` | `false` | Always, in practice. Return `true` only for transient errors: connection loss, lock wait timeout, deadlock, serialization failure. Returning `true` for a syntax error retries a doomed statement `retries` times. |
+| `acquireLock()` / `releaseLock()` | no-op | Any deployment with more than one process. Use a database advisory lock or a lock row keyed on `migrationOptions.lockKey`. `releaseLock()` runs in a `finally` block and its errors are swallowed, so make it safe to call after a failed acquire. |
+| `isDatabaseEmpty()` | `null` | You want `MissingHistoryPolicy.baseline` to distinguish a fresh database from an existing one. Count user objects and **exclude the version table itself**. `null` is treated as empty, with a warning. |
+| `updateHistoryChecksum(String version, String checksum)` | `false` | You want `repair()` to fix older history rows in place. Without it, `repair()` can only append a corrected row for the **current** version. |
+| `beforeMigrate`, `afterMigrate`, `beforeEachFile`, `afterEachFile` | no-op | You need telemetry, custom guards or notifications. |
+| `onMigrateFailed(Object error, MigrationPlan? plan)` | no-op | You need alerting. `plan` is `null` for failures before planning. Errors you throw here are suppressed; the original error always propagates. |
+
+## Recommended version table
+
+The core only needs `version` and (when checksums are on) `checksum`, but an
+append-only ledger with audit columns supports everything `queryHistory()` can
+report:
+
+```sql
+CREATE TABLE _version (
+  id          SERIAL PRIMARY KEY,   -- monotonic; queryHistory() orders by this ASC
+  version     VARCHAR(64)  NOT NULL,
+  checksum    VARCHAR(64)  NOT NULL DEFAULT '',
+  comment     VARCHAR(255) NOT NULL DEFAULT '',
+  applied_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  direction   VARCHAR(8),           -- 'up' | 'down' | 'none'
+  duration_ms BIGINT
+);
+```
+
+`queryVersion()` is then `ORDER BY id DESC LIMIT 1`; `queryHistory()` is
+`ORDER BY id ASC`. Honor `migrationOptions.schema` and
+`migrationOptions.versionTable` instead of hardcoding names.
+
+## Minimal skeleton
+
+```dart
+import 'package:dbmigrator/dbmigrator.dart';
+
+class MyDatabase with Migratable {
+  MyDatabase({required this.migrationOptions, required Connection conn}) : _conn = conn;
+
+  final Connection _conn;
+
+  @override
+  final MigrationOptions migrationOptions;
+
+  @override
+  Future<({String version, String checksum})?> queryVersion() async {
+    final rows = await _conn.query(
+      'SELECT version, checksum FROM ${migrationOptions.versionTable} ORDER BY id DESC LIMIT 1',
+    );
+    if (rows.isEmpty) return null;
+    return (version: rows.first.version, checksum: rows.first.checksum);
+  }
+
+  @override
+  Future<List<MigrationHistoryRecord>> queryHistory() async {
+    final rows = await _conn.query(
+      'SELECT version, checksum, comment FROM ${migrationOptions.versionTable} ORDER BY id ASC',
+    );
+    return [
+      for (final r in rows)
+        MigrationHistoryRecord(version: r.version, checksum: r.checksum, comment: r.comment),
+    ];
+  }
+
+  @override
+  Future<void> saveVersion({required MigrationResult result, dynamic ctx, String? comment}) async {
+    await execute(
+      'INSERT INTO ${migrationOptions.versionTable} (version, checksum, comment) '
+      "VALUES ('${result.toVersion}', '${result.checksum}', '${comment ?? ''}')",
+      ctx: ctx,
+    );
+  }
+
+  @override
+  Future<void> transaction(Future<void> Function(dynamic ctx) fn) => _conn.runTx(fn);
+
+  @override
+  Future<dynamic> execute(Object cmd, {dynamic ctx}) => _conn.execute(cmd as String, ctx: ctx);
+
+  @override
+  bool isRetryable(Object error) => error is ConnectionException || error is DeadlockException;
+
+  @override
+  Future<void> acquireLock() => _conn.advisoryLock(migrationOptions.lockKey);
+
+  @override
+  Future<void> releaseLock() => _conn.advisoryUnlock(migrationOptions.lockKey);
+}
+```
+
+Prefer bound parameters over the string interpolation shown above if your driver
+supports them in DDL-adjacent statements.
+
+## Verify your implementation
+
+Do not consider the implementation done until you have exercised it, in order:
+
+1. `await db.plan(latest: true)` on an empty database — asserts file discovery,
+   ordering and direction without touching the database.
+2. `await db.migrate(latest: true)` — then read back `queryHistory()` and assert
+   the rows are oldest-first and match the plan's file list.
+3. `await db.validate()` returns an empty list on the migrated database.
+4. Edit a migration file, then assert `validate()` reports
+   `ValidationCode.checksumMismatch` and `repair()` clears it.
+5. Make one file fail, then assert the transaction rolled back and no history
+   row was written.
+6. Assert `queryHistory()` returns `[]` — not a throw — when the version table
+   is dropped.
+
+`CHECKLIST.md` at the package root is the behavior-level checklist: every row is
+traced to a core test group, and it marks which checks belong to implementor
+packages. Use it as the acceptance list for a new database backend.
+
+## Further reading
+
+- `references/contract.md` — full member-by-member reference, call order during a
+  `migrate()` run, and what the core does between your callbacks.

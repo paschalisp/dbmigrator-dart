@@ -21,6 +21,22 @@ execution to derived packages or implementations.
 > is on 0.x, **its interface is still stabilizing**. Pin your dependency version and read the
 > [CHANGELOG](CHANGELOG.md) before upgrading.
 
+## AI agent skills
+
+This package ships [Agent Skills](https://agentskills.io/) under [`skills/`](skills), following the
+[Dart package-skills convention](https://dart.dev/tools/pub/package-skills). They are bundled automatically by
+`dart pub publish` and installed into a consuming project with:
+
+```bash
+dart run skills@ get        # add --agent <name> when your agent is not auto-detected
+```
+
+| Skill | Use it when |
+|-------|-------------|
+| [`dbmigrator-implement-migratable`](skills/dbmigrator-implement-migratable/SKILL.md) | Implementing the `Migratable` mixin for a database backend |
+| [`dbmigrator-configure-options`](skills/dbmigrator-configure-options/SKILL.md) | Configuring `MigrationOptions`, migration file layout or safety policies |
+| [`dbmigrator-diagnose-errors`](skills/dbmigrator-diagnose-errors/SKILL.md) | A migration throws or returns warnings |
+
 ## Out-of-the-box features
 
 The `Migratable` mixin and `MigrationOptions` class orchestrate all database-independent migration logic:
@@ -256,24 +272,24 @@ is exempt, since long DDL is legitimate.
 ### 1. Implement the `Migratable` mixin
 
 Apply the `Migratable` mixin to your database class and implement the required members:
-- [migrationOptions] – Configuration for migration behavior and safety policies
-- [queryVersion] – Retrieve the current database version and checksum
-- [queryHistory] – Retrieve the full migration history ledger, oldest-first (empty list when the table is missing or
+- `migrationOptions` – Configuration for migration behavior and safety policies
+- `queryVersion` – Retrieve the current database version and checksum
+- `queryHistory` – Retrieve the full migration history ledger, oldest-first (empty list when the table is missing or
   empty). `MigrationHistoryRecord` requires only `version`; `checksum`/`comment` default to empty strings and the
   audit fields (`appliedAt`, `direction`, `duration`) are optional — omit the ones your table doesn't store.
   Instances compare by value.
-- [saveVersion] – Store the new version status to the database's history table
-- [transaction] – Execute operations within a database transaction
-- [execute] – Execute a command or statement against the database
+- `saveVersion` – Store the new version status to the database's history table
+- `transaction` – Execute operations within a database transaction
+- `execute` – Execute a command or statement against the database
 
 Optionally, also override:
-- [isDatabaseEmpty] – Report whether the database has no user objects (enables `MissingHistoryPolicy.baseline`
+- `isDatabaseEmpty` – Report whether the database has no user objects (enables `MissingHistoryPolicy.baseline`
   to distinguish fresh from existing databases; treated as "unknown"/empty when not implemented)
-- [updateHistoryChecksum] – Update a history row's checksum in place (enables `repair()` to fix older rows too)
-- [isRetryable] – Determine if an error should trigger a retry (highly recommended for databases supporting transactions)
-- [acquireLock] / [releaseLock] – Migration locks for clustered environments (highly recommended)
-- [beforeMigrate] / [afterMigrate] / [beforeEachFile] / [afterEachFile] – Lifecycle callbacks
-- [onMigrateFailed] – Notified with the error (and plan, when available) when `migrate()` fails
+- `updateHistoryChecksum` – Update a history row's checksum in place (enables `repair()` to fix older rows too)
+- `isRetryable` – Determine if an error should trigger a retry (highly recommended for databases supporting transactions)
+- `acquireLock` / `releaseLock` – Migration locks for clustered environments (highly recommended)
+- `beforeMigrate` / `afterMigrate` / `beforeEachFile` / `afterEachFile` – Lifecycle callbacks
+- `onMigrateFailed` – Notified with the error (and plan, when available) when `migrate()` fails
 
 Example:
 

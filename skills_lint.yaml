@@ -1,0 +1,19 @@
+# skills_lint.yaml
+#
+# Validates the agent skills this package ships under skills/.
+# Run with `dart run skills_lint`, or via `dart test` (test/skills_lint_test.dart).
+skills_lint:
+  rules:
+    check-relative-paths: error
+    check-absolute-paths: error
+    check-trailing-whitespace: warning
+  directories:
+    - path: "skills"
+      rules:
+        # Enforce the `dbmigrator-` prefix that package:skills requires of
+        # published skills, and that `dart pub publish` actually ships them.
+        published-skill-name: error
+        pub-archive-includes-skill: error
+        check-relative-paths:
+          severity: error
+          within-skill: true
