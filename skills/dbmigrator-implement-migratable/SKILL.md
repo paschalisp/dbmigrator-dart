@@ -128,10 +128,30 @@ Two rules that avoid the usual traps:
   constructor, so a mistake fails where it was made, and in the migrator
   constructor, so a widened `copyWith()` result is still checked.
 
+**The exception:** dropping the `copyWith` override is only safe while the
+subclass adds no options of its own. If it does — `dbmigrator_doris` adds
+`replicationNum`, `splitStatements` and `schemaChangeTimeout` — the inherited
+`copyWith()` silently drops them, so a copied options object quietly reverts to
+cluster defaults. Override `copyWith()` in that case and return your own type.
+
 Never push engine-specific rules into the core. Its `schema` defaults to `''`
 because some engines have no schema concept, and identifier limits differ per
-engine — PostgreSQL truncates silently at 63 bytes, MySQL at 64 characters,
-MSSQL at 128.
+engine — PostgreSQL truncates silently at 63 bytes, MySQL and Doris at 64
+characters, MSSQL at 128.
+
+## When the engine lacks a primitive
+
+**If your engine has no lock, leave `acquireLock()`/`releaseLock()` as the core's
+no-ops and document that migrations must run from a single place.** Do not fake
+one. Doris has no `GET_LOCK`, and a `UNIQUE KEY` table cannot substitute because
+a duplicate insert *upserts* rather than conflicting — two migrators would both
+believe they hold the lock. A documented limitation beats a lock that silently
+does not lock.
+
+The same applies to `transaction()`: if the engine ignores `START TRANSACTION`
+(Doris does, while honoring a real `BEGIN` that then rejects DDL), wrap nothing
+rather than report atomicity that does not exist. Verify against the live engine
+— silent no-ops are exactly the kind of thing documentation gets wrong.
 
 ## Recommended version table
 

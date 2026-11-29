@@ -12,7 +12,7 @@ execution to derived packages or implementations.
 > 
 > For database-specific migration tools in Dart, visit derived packages such as:
 > - [dbmigrator_psql](https://pub.dev/packages/dbmigrator_psql) - Migrations for PostgreSQL databases.
-> - [dbmigrator_mysql](https://pub.dev/packages/dbmigrator_mysql) - Migrations for MySQL databases.
+> - [dbmigrator_mysql](https://pub.dev/packages/dbmigrator_mysql) - Migrations for MySQL and MariaDB databases.
 > - [dbmigrator_mssql](https://pub.dev/packages/dbmigrator_mssql) - Migrations for Microsoft SQL Server databases.
 > - [dbmigrator_doris](https://pub.dev/packages/dbmigrator_doris) - Migrations for Apache Doris databases.
 
