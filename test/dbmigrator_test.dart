@@ -1606,6 +1606,100 @@ void main() {
     });
   });
 
+  group('Version table provisioning (ensureVersionTable)', () {
+    final options = MigrationOptions(path: './test/migrations/file-based', checksums: false);
+
+    test('runs under the lock, before any history read, for every mutating operation', () async {
+      for (final op in ['migrate', 'baseline', 'repair']) {
+        final storageCalls = <String>[];
+        // strictLockOrder makes ensureVersionTable throw if it runs outside the
+        // lock, and queryVersion throw if it runs before provisioning
+        final db = DummyDb(
+          currentVersion: '1.0.0',
+          migrationOptions: options,
+          storageCalls: storageCalls,
+          strictLockOrder: true,
+        );
+
+        switch (op) {
+          case 'migrate':
+            await db.migrate(version: '1.1.0');
+          case 'baseline':
+            await db.baseline(version: '1.1.0', force: true);
+          case 'repair':
+            await db.repair();
+        }
+
+        expect(storageCalls, ['ensure'], reason: op);
+      }
+    });
+
+    test('is not called by the read-only plan() and validate()', () async {
+      final storageCalls = <String>[];
+      final db = DummyDb(currentVersion: '1.0.0', migrationOptions: options, storageCalls: storageCalls);
+
+      final plan = await db.plan(latest: true);
+      expect(plan.toVersion, isNotEmpty);
+      await db.validate();
+
+      expect(storageCalls, isEmpty);
+    });
+
+    test('is skipped when autoCreateVersionTable is false', () async {
+      final storageCalls = <String>[];
+      final db = DummyDb(
+        currentVersion: '1.0.0',
+        migrationOptions: options.copyWith(autoCreateVersionTable: false),
+        storageCalls: storageCalls,
+      );
+
+      await db.migrate(version: '1.1.0');
+
+      expect(storageCalls, isEmpty);
+    });
+
+    test('a provisioning failure still releases the lock', () async {
+      final lockCalls = <String>[];
+      final db = DummyDb(
+        currentVersion: '1.0.0',
+        migrationOptions: options,
+        lockCalls: lockCalls,
+        failEnsureStorage: true,
+      );
+
+      await expectLater(db.migrate(version: '1.1.0'), throwsA(isA<StateError>()));
+      expect(lockCalls, ['acquire', 'release']);
+    });
+
+    test('a provisioning failure is reported to onMigrateFailed with no plan', () async {
+      final failures = <({Object error, MigrationPlan? plan})>[];
+      final db = DummyDb(
+        currentVersion: '1.0.0',
+        migrationOptions: options,
+        failures: failures,
+        failEnsureStorage: true,
+      );
+
+      await expectLater(db.migrate(version: '1.1.0'), throwsA(isA<StateError>()));
+      expect(failures, hasLength(1));
+      expect(failures.single.plan, isNull);
+    });
+
+    test('provisioning is bounded by timeout', () async {
+      final db = DummyDb(
+        currentVersion: '1.0.0',
+        migrationOptions: MigrationOptions(
+          path: './test/migrations/file-based',
+          checksums: false,
+          timeout: const Duration(milliseconds: 50),
+        ),
+        ensureDelay: const Duration(milliseconds: 500),
+      );
+
+      await expectLater(db.migrate(version: '1.1.0'), throwsA(isA<MigrationTimeoutError>()));
+    });
+  });
+
   group('Timeout enforcement (extended)', () {
     test('slow lock acquisition raises MigrationTimeoutError', () async {
       final db = DummyDb(
@@ -1924,6 +2018,9 @@ class DummyDb with Migratable {
     this.callbacks,
     this.failures,
     this.lockCalls,
+    this.storageCalls,
+    this.failEnsureStorage = false,
+    this.ensureDelay = Duration.zero,
     this.versionQueryDelay = Duration.zero,
     this.lockDelay = Duration.zero,
     this.saveDelay = Duration.zero,
@@ -1965,6 +2062,15 @@ class DummyDb with Migratable {
   /// Collects `acquire`/`release` lock invocations, in order.
   final List<String>? lockCalls;
 
+  /// Collects `ensureVersionTable` invocations, in order.
+  final List<String>? storageCalls;
+
+  /// When `true`, [ensureVersionTable] throws — the lock must still be released.
+  final bool failEnsureStorage;
+
+  /// Artificial delay applied to [ensureVersionTable], for timeout tests.
+  final Duration ensureDelay;
+
   /// Artificial delay applied to [queryVersion], for timeout tests.
   final Duration versionQueryDelay;
 
@@ -1987,7 +2093,8 @@ class DummyDb with Migratable {
   /// When `true`, [releaseLock] throws.
   final bool failReleaseLock;
 
-  /// When `true`, [queryVersion] throws if called before [acquireLock].
+  /// When `true`, [queryVersion] and [ensureVersionTable] throw if the expected
+  /// order — `acquireLock` → `ensureVersionTable` → `queryVersion` — is violated.
   final bool strictLockOrder;
 
   /// When `true`, [onMigrateFailed] throws (its error must be suppressed by the core).
@@ -1999,6 +2106,7 @@ class DummyDb with Migratable {
 
   int _executeCalls = 0;
   bool _locked = false;
+  bool _ensured = false;
 
   @override
   final MigrationOptions migrationOptions;
@@ -2021,8 +2129,20 @@ class DummyDb with Migratable {
   }
 
   @override
+  Future<void> ensureVersionTable() async {
+    if (strictLockOrder && !_locked) throw StateError('ensureVersionTable called outside the lock');
+    storageCalls?.add('ensure');
+    _ensured = true;
+    if (ensureDelay > Duration.zero) await Future.delayed(ensureDelay);
+    if (failEnsureStorage) throw StateError('provisioning failed');
+  }
+
+  @override
   Future<({String version, String checksum})> queryVersion() async {
     if (strictLockOrder && !_locked) throw StateError('queryVersion called before acquireLock');
+    if (strictLockOrder && migrationOptions.autoCreateVersionTable && !_ensured) {
+      throw StateError('queryVersion called before ensureVersionTable');
+    }
     if (versionQueryDelay > Duration.zero) await Future.delayed(versionQueryDelay);
     return (version: currentVersion, checksum: currentChecksum);
   }

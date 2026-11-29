@@ -109,16 +109,17 @@ class MigrationOptions {
   /// The name of the table used to store version information.
   final String versionTable;
 
-  /// Whether to provision the version (history) table when it doesn't exist yet.
+  /// Whether the framework calls `ensureVersionTable()` to provision the
+  /// version (history) table before a mutating operation reads the history.
   ///
-  /// The provisioning belongs in `acquireLock()`, which only the mutating
-  /// operations (`migrate()`, `baseline()`, `repair()`) call — so the read-only
-  /// `plan()` and `validate()` stay free of side effects and remain usable with
-  /// a database role that has no CREATE privilege.
+  /// The call happens right after `acquireLock()` in `migrate()`, `baseline()`
+  /// and `repair()` — never in the read-only `plan()` and `validate()`, which
+  /// therefore stay free of side effects and remain usable with a database role
+  /// that has no CREATE privilege.
   ///
-  /// When `false`, a missing version table is left alone and the resulting error
-  /// surfaces, so that a misconfigured deployment is reported instead of being
-  /// silently treated as "no version recorded".
+  /// When `false`, nothing is provisioned and a missing version table surfaces
+  /// as an error, so that a misconfigured deployment is reported instead of
+  /// being silently treated as "no version recorded".
   final bool autoCreateVersionTable;
 
   /// Whether to calculate and verify checksums for migration files.

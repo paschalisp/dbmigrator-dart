@@ -191,7 +191,7 @@ The `MigrationOptions` class accepts the following parameters:
 | `encoding`          | `Encoding`            | `utf8`                           | The encoding used to read migration files.                                                                                               |
 | `schema`            | `String`              | `''`                             | Database schema name.                                                                                                                     |
 | `versionTable`      | `String`              | `'_version'`                     | Name of the version-tracking table.                                                                                                       |
-| `autoCreateVersionTable` | `bool`         | `true`                           | Whether to provision the version table when it is missing. |
+| `autoCreateVersionTable` | `bool`         | `true`                           | Whether `ensureVersionTable()` is called before a mutating operation reads the history. |
 | `retries`           | `int`                 | `3`                              | Number of retry attempts for failed statement executions and migration operations.                                                        |
 | `retryDelay`        | `Duration`            | `5 seconds`                      | Duration to delay before retrying to execute a statement or migration operation.                                                         |
 | `timeout`           | `Duration`            | `15 seconds`                     | Maximum duration for database metadata operations (locking, querying/saving versions and history), enforced by the core via `MigrationTimeoutError`. Migration file execution is exempt. |
@@ -291,6 +291,8 @@ Optionally, also override:
 - `updateHistoryChecksum` – Update a history row's checksum in place (enables `repair()` to fix older rows too)
 - `isRetryable` – Determine if an error should trigger a retry (highly recommended for databases supporting transactions)
 - `acquireLock` / `releaseLock` – Migration locks for clustered environments (highly recommended)
+- `ensureVersionTable` – Create the history storage if missing. Called right after `acquireLock` by the mutating
+  operations only, and gated by `autoCreateVersionTable`; never by `plan()`/`validate()`. Create only, never `ALTER`.
 - `beforeMigrate` / `afterMigrate` / `beforeEachFile` / `afterEachFile` – Lifecycle callbacks
 - `onMigrateFailed` – Notified with the error (and plan, when available) when `migrate()` fails
 

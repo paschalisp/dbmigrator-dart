@@ -87,24 +87,51 @@ Future<dynamic> execute(Object cmd, {dynamic ctx});
 8. **Let errors propagate from `execute`.** The core wraps it in retry logic and
    rolls back on throw. Catching and swallowing an error records a migration as
    applied when it was not.
-9. **Provision the version table in `acquireLock()`, not in `queryVersion()`.**
-   Only the mutating operations lock, so this keeps `plan()` and `validate()`
-   genuinely read-only. Gate it on `migrationOptions.autoCreateVersionTable`.
-   Likewise, make `acquireLock()` a **single** non-blocking try-lock that throws
-   a retryable error — the core already supplies the retry cadence and the
-   timeout, and a poll loop abandoned by `Future.timeout()` can acquire the lock
-   after `releaseLock()` has run, leaking it for the life of the session.
+9. **Provision the history storage in `ensureVersionTable()`** — not in
+   `queryVersion()`, and not as a side effect of `acquireLock()`. The core calls
+   it right after the lock, on mutating operations only, gated on
+   `migrationOptions.autoCreateVersionTable`, so `plan()` and `validate()` stay
+   genuinely read-only. **Create only, never `ALTER`** a table you did not
+   create: a breaking ledger change is an operator step, documented in your
+   CHANGELOG with the exact SQL.
+10. **Make `acquireLock()` a single non-blocking try-lock** that throws a
+    retryable error. The core already supplies the retry cadence and the
+    timeout, and a poll loop abandoned by `Future.timeout()` can acquire the
+    lock after `releaseLock()` has run, leaking it for the life of the session.
 
 ## Optional overrides
 
 | Override | Default | Implement when |
 | --- | --- | --- |
 | `isRetryable(Object error)` | `false` | Always, in practice. Return `true` only for transient errors: connection loss, lock wait timeout, deadlock, serialization failure. Returning `true` for a syntax error retries a doomed statement `retries` times. |
-| `acquireLock()` / `releaseLock()` | no-op | Any deployment with more than one process. Use a single non-blocking try-lock keyed on `migrationOptions.lockKey`, throwing a retryable error when it is held; provision the version table afterwards when `autoCreateVersionTable` is `true`. `releaseLock()` runs in a `finally` block and its errors are swallowed, so make it safe to call after a failed acquire. |
+| `acquireLock()` / `releaseLock()` | no-op | Any deployment with more than one process. Use a single non-blocking try-lock keyed on `migrationOptions.lockKey`, throwing a retryable error when it is held. `releaseLock()` runs in a `finally` block and its errors are swallowed, so make it safe to call after a failed acquire. |
+| `ensureVersionTable()` | no-op | The history storage should be created on first use. Called right after `acquireLock()` by the mutating operations only, and only when `autoCreateVersionTable` is `true` — the core performs that check. Create only, never `ALTER`. Also publicly callable, so an operator can provision under a privileged role. |
 | `isDatabaseEmpty()` | `null` | You want `MissingHistoryPolicy.baseline` to distinguish a fresh database from an existing one. Count user objects and **exclude the version table itself**. `null` is treated as empty, with a warning. |
 | `updateHistoryChecksum(String version, String checksum)` | `false` | You want `repair()` to fix older history rows in place. Without it, `repair()` can only append a corrected row for the **current** version. |
 | `beforeMigrate`, `afterMigrate`, `beforeEachFile`, `afterEachFile` | no-op | You need telemetry, custom guards or notifications. |
 | `onMigrateFailed(Object error, MigrationPlan? plan)` | no-op | You need alerting. `plan` is `null` for failures before planning. Errors you throw here are suppressed; the original error always propagates. |
+
+## Backend-specific options
+
+Subclass `MigrationOptions` only for what is genuinely engine-specific — a
+required or differently-defaulted `schema`, identifier-length rules, engine-only
+knobs. Forward every other parameter with `super.`, so a new core option costs
+one line.
+
+Two rules that avoid the usual traps:
+
+- Have the migrator's constructor accept the **base** `MigrationOptions` and
+  re-apply your validation there. The inherited `copyWith()` then works as-is and
+  you never have to mirror twenty parameters in an override that drifts the
+  moment the core adds an option.
+- Validate in both places through one shared function: in the subclass
+  constructor, so a mistake fails where it was made, and in the migrator
+  constructor, so a widened `copyWith()` result is still checked.
+
+Never push engine-specific rules into the core. Its `schema` defaults to `''`
+because some engines have no schema concept, and identifier limits differ per
+engine — PostgreSQL truncates silently at 63 bytes, MySQL at 64 characters,
+MSSQL at 128.
 
 ## Recommended version table
 

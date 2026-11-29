@@ -19,7 +19,7 @@ The **current** database version: the newest row of the version table.
   Both mean "no version" and trigger `MigrationOptions.onMissingHistory`.
 - Must not create anything. It is called by the read-only `plan()` and
   `validate()` as well as by the mutating operations, so provisioning belongs in
-  `acquireLock()`. When the table is missing, return empty if
+  `ensureVersionTable()`. When the table is missing, return empty if
   `MigrationOptions.autoCreateVersionTable` is `true` (a mutating caller will
   have created it already, so this only happens on read-only paths) and let the
   error propagate when it is `false`.
@@ -136,13 +136,30 @@ lock *after* `releaseLock()` already ran in the `finally` block — leaking it f
 the life of the session. Throw a retryable error from a single failed attempt and
 let the core wait.
 
-**Provision the version table here, after the lock is held**, when
-`MigrationOptions.autoCreateVersionTable` is `true`. `acquireLock()` is the right
-place because only the mutating operations call it — `migrate()`, `baseline()`
-and `repair()` all lock before their first `queryVersion()` — while the read-only
-`plan()` and `validate()` never do. Holding the lock first also serializes the
-DDL across processes. When the flag is `false`, do not create anything and let
-the missing table surface as an error.
+### `Future<void> ensureVersionTable()` → no-op
+
+Creates the history storage — typically the schema, the
+`MigrationOptions.versionTable` and its indexes.
+
+The core calls it immediately after `acquireLock()` and before the first
+`queryVersion()`, in `migrate()`, `baseline()` and `repair()` only, and only when
+`MigrationOptions.autoCreateVersionTable` is `true`. The framework performs that
+check, so the override does not need to. It runs under `timeout` and inside the
+`try` whose `finally` releases the lock, so a provisioning failure cannot leak
+the lock.
+
+Because it is a public member, an operator can also call it directly — provision
+once under a privileged role, then run migrations under a least-privilege one
+with `autoCreateVersionTable: false`.
+
+**Create only, never `ALTER`.** Treat an existing table as already correct, even
+if its shape predates your current version. A breaking ledger change is an
+operator step: document the exact SQL and the SQLSTATE they will see until it is
+applied. Self-healing someone else's table is a permanent maintenance liability.
+
+Tolerate concurrent-creation races (duplicate schema/object, unique violation on
+the type catalog) even though the lock should prevent them, since another tool
+may own the table.
 
 ### `Future<bool?> isDatabaseEmpty()` → `null`
 
@@ -181,6 +198,9 @@ _guard                      → MigrationBusyError if one is already running
   resolveTarget             → MigrationInvalidVersionError if the target does not exist,
                               or if both/neither of version and latest were given
   acquireLock               → retry + timeout
+  try {
+  ensureVersionTable        → timeout; only when autoCreateVersionTable is true.
+                              Inside the try, so a failure still releases the lock
   _buildPlan
     queryVersion            → retry + timeout (skipped when `current` was passed)
     allowPrereleases check  → MigrationPolicyError(prerelease)
@@ -209,6 +229,7 @@ _guard                      → MigrationBusyError if one is already running
       saveVersion(result, ctx, comment)
     }
     afterMigrate(result)
+  }
   finally: releaseLock                          → retry + timeout, errors swallowed
 on error: onMigrateFailed(error, plan?) then rethrow
 ```
@@ -227,6 +248,7 @@ external `ctx` is passed.
 | `validate({current})` | no | no | no | Read-only ledger-vs-disk integrity check. Returns `List<MigrationValidationIssue>`. |
 | `baseline({version, latest, force, comment, ctx})` | yes | yes | yes | Record a version without executing files. Defaults to `latest: true`. Throws `MigrationPolicyError(baseline)` when a version is already recorded and `force` is `false`. |
 | `repair({comment})` | yes | yes | yes | Realign stored checksums. Returns `MigrationRepairReport`. |
+| `ensureVersionTable()` | yes (DDL) | no | no | Provision the history storage. Called automatically right after `acquireLock()` when `autoCreateVersionTable` is `true`; also callable directly by an operator. |
 
 Read-only directory helpers, useful in tooling and tests:
 

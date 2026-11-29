@@ -44,9 +44,9 @@
   issues are reported for implementation-specific handling.
 - Lifecycle callbacks: `beforeMigrate`, `afterMigrate`, `beforeEachFile`, `afterEachFile`, and `onMigrateFailed`
   (notified with the error and plan when `migrate()` fails; callback errors are suppressed) — all no-op by default.
+- `ensureVersionTable()` — optional override that creates the history storage.
 - `ExecutionScope.perVersion` — one transaction and history row per version, so crashed runs on databases
-  without transactional DDL (MySQL, MSSQL) resume from the last fully applied version. Ignored (with a
-  warning) when an external `ctx` is passed to `migrate()`.
+  without transactional DDL (MySQL, MSSQL) resume from the last fully applied version.
 - `placeholders` option — `${key}` tokens in migration file contents are substituted just before execution;
   unknown placeholders are left untouched and checksums are always calculated on the original files.
 
@@ -56,11 +56,12 @@
 
 **Other changes:**
 
-- New `MigrationOptions.autoCreateVersionTable` (default `true`): whether to provision the version table when it is
-  missing. When `false`, a missing version table surfaces as an error instead of reading as "no version recorded".
+- New `MigrationOptions.autoCreateVersionTable` (default `true`): whether `ensureVersionTable()` is called before a
+  mutating operation reads the history. When `false`, a missing version table surfaces as an error instead of reading
+  as "no version recorded".
 - `saveVersion()` may now be called with a baseline record (`comment: 'baseline'`), a repair record
   (`comment: 'repair'`) or, under `ExecutionScope.perVersion`, one record per applied version.
-- Expanded test suite (164 tests) covering all policies, validation, baseline/repair, planning, callbacks,
+- Expanded test suite (170 tests) covering all policies, validation, baseline/repair, planning, callbacks,
   timeouts, the concurrency guard, retries, locking lifecycle, placeholders, checksum normalization,
   encoding and per-version execution. `CHECKLIST.md` (repository root) tracks every promised behavior,
   its coverage, and the integration checks that belong to the derived packages.

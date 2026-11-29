@@ -309,6 +309,26 @@ mixin Migratable {
   /// migration fails.
   Future<void> releaseLock() async {}
 
+  /// Ensures the backing storage for the migration history exists — typically
+  /// the schema, the [MigrationOptions.versionTable] and its indexes.
+  ///
+  /// Called by [migrate], [baseline] and [repair] immediately after
+  /// [acquireLock] and before any history is read, so the DDL is serialized
+  /// under the lock. It is **never** called by the read-only [plan] and
+  /// [validate], which therefore stay free of side effects and work with a
+  /// database role that has no CREATE privilege.
+  ///
+  /// Only called when [MigrationOptions.autoCreateVersionTable] is `true`; the
+  /// framework gates the call, so implementations don't have to re-check it.
+  ///
+  /// Because it is public, it can also be invoked directly — for example by a
+  /// deploy step running under a privileged role, before the application
+  /// migrates under a least-privilege one.
+  ///
+  /// The default does nothing. Implementations must treat an existing table as
+  /// already correct: create only, never `ALTER`.
+  Future<void> ensureVersionTable() async {}
+
   /// Executes a function within a database transaction context.
   ///
   /// This method wraps the provided function in a database transaction, ensuring
@@ -639,6 +659,7 @@ mixin Migratable {
 
         await _retry(() => _withTimeout(acquireLock, 'acquiring the migration lock'));
         try {
+          await _ensureStorage();
           ep = await _buildPlan(target: target, all: all, current: current);
           return await _execute(ep, ctx: ctx, comment: comment);
         } finally {
@@ -692,6 +713,7 @@ mixin Migratable {
 
       await _retry(() => _withTimeout(acquireLock, 'acquiring the migration lock'));
       try {
+        await _ensureStorage();
         final current = await _retry(() => _withTimeout(queryVersion, 'querying the current version'));
         if ((current?.version ?? '').isNotEmpty && !force) {
           throw MigrationPolicyError(
@@ -884,6 +906,7 @@ mixin Migratable {
     return _guard(() async {
       await _retry(() => _withTimeout(acquireLock, 'acquiring the migration lock'));
       try {
+        await _ensureStorage();
         final current = await _retry(() => _withTimeout(queryVersion, 'querying the current version'));
         final issues = await validate(current: current);
 
@@ -1474,6 +1497,17 @@ mixin Migratable {
         timeout: migrationOptions.timeout,
       );
     }
+  }
+
+  /// Provisions the history storage under the lock, when
+  /// [MigrationOptions.autoCreateVersionTable] is enabled.
+  ///
+  /// Callers must place this **inside** the `try` whose `finally` releases the
+  /// lock: [acquireLock] itself sits outside it, so a provisioning failure
+  /// there would leak the lock for the life of the session.
+  Future<void> _ensureStorage() {
+    if (!migrationOptions.autoCreateVersionTable) return Future.value();
+    return _withTimeout(ensureVersionTable, 'creating the version table');
   }
 
   /// Serializes mutating operations ([migrate], [baseline], [repair]) on this

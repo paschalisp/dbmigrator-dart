@@ -11,7 +11,7 @@ Maintenance rules:
   section with a reason.
 - Rows reference test *groups* (names drift less than line numbers).
 
-Status: **164 tests passing (0.4.0) — every core-testable behavior below is covered.**
+Status: **170 tests passing (0.4.0) — every core-testable behavior below is covered.**
 Items are behaviors, not 1:1 test counts (e.g. the pre-release matrix is 9 rows × 2 modes = 18 tests).
 Integration behaviors that the database-agnostic core cannot exercise are listed at the bottom as
 **checks for implementor packages**.
@@ -229,11 +229,23 @@ Integration behaviors that the database-agnostic core cannot exercise are listed
 
 ## 25. Locking lifecycle
 
-- ✅ `acquireLock()` runs before any version query/execution (`strictLockOrder` harness) — *Locking lifecycle*
+- ✅ `acquireLock()` runs before any version query/execution, and `ensureVersionTable()` runs between them
+      (`strictLockOrder` harness) — *Locking lifecycle*
 - ✅ `releaseLock()` runs on success **and** on failure — *Locking lifecycle*
 - ✅ `releaseLock()` errors are swallowed; original result/error propagates — *Locking lifecycle*
 
-## 26. Encoding
+## 26. Version table provisioning (`ensureVersionTable`)
+
+- ✅ Called under the lock, before any history read, by `migrate()`, `baseline()` and `repair()` —
+      *Version table provisioning*
+- ✅ **Not** called by the read-only `plan()` and `validate()` — *Version table provisioning*
+- ✅ Not called when `autoCreateVersionTable: false` — *Version table provisioning*
+- ✅ A provisioning failure still releases the lock (it runs inside the `try`, not beside `acquireLock()`) —
+      *Version table provisioning*
+- ✅ A provisioning failure reaches `onMigrateFailed` with a `null` plan — *Version table provisioning*
+- ✅ Bounded by `timeout`, raising `MigrationTimeoutError` — *Version table provisioning*
+
+## 27. Encoding
 
 - ✅ Non-UTF-8 (`latin1`) migration files read with the configured `encoding` — *Encoding option*
 

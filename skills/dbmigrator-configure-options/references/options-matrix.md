@@ -104,7 +104,7 @@ The core never acts on these; the backend reads them.
 | --- | --- | --- | --- |
 | `schema` | `String` | `''` | Database schema name. Also feeds the default `lockKey`. |
 | `versionTable` | `String` | `'_version'` | Name of the history/version table. Also feeds the default `lockKey`. |
-| `autoCreateVersionTable` | `bool` | `true` | Whether to provision the version table when it is missing. Provisioning belongs in `acquireLock()` — which only the mutating operations call — so read-only `plan()` and `validate()` stay free of side effects and work with a role that has no CREATE privilege. When `false`, a missing version table must surface as an error rather than being read as "no version recorded". |
+| `autoCreateVersionTable` | `bool` | `true` | Whether the core calls `ensureVersionTable()` before a mutating operation reads the history. The read-only `plan()` and `validate()` never call it, so they stay free of side effects and work with a role that has no CREATE privilege. When `false`, a missing version table must surface as an error rather than being read as "no version recorded". |
 
 ## `copyWith`
 
