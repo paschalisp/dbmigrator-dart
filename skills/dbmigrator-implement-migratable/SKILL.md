@@ -61,7 +61,15 @@ Future<dynamic> execute(Object cmd, {dynamic ctx});
 1. **`execute` receives file *contents*, not a path.** The core reads the file,
    skips it when it is empty or whitespace-only, substitutes `${key}`
    placeholders, and then calls `execute(content, ctx: ctx)` with the whole file
-   as one `String`. Splitting into statements is your job if your driver needs it.
+   as one `String`. Splitting into statements is your job if your engine needs
+   it, and the family differs: PostgreSQL and MySQL send the whole file as one
+   multi-statement query, Doris splits on `;` (and must, so it can wait for
+   asynchronous schema changes between statements), SQL Server splits on `GO`.
+   If you split, make the splitter a **public pure function with unit tests**. A
+   line-anchored regular expression is not enough — it must skip string
+   literals, quoted identifiers and comments, or a separator inside data splits
+   the batch. Verify the engine's real grammar against a live server instead of
+   assuming another database's rules.
 2. **Honor `ctx`.** When `ctx` is non-null you must run on that transaction
    context, not open a new one. Ignoring `ctx` breaks atomicity and produces
    partially applied migrations that still get recorded as successful.
