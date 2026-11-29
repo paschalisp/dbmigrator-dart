@@ -66,6 +66,10 @@
   encoding and per-version execution. `CHECKLIST.md` (repository root) tracks every promised behavior,
   its coverage, and the integration checks that belong to the derived packages.
 
+## 0.3.0
+
+Skipped — development moved directly to 0.4.0 to reflect the scope of breaking changes above.
+
 ## 0.2.0
 
 > ⚠️ **BREAKING:** The checksum algorithm changed: a version's checksum is now calculated from the names and contents of **all** of
